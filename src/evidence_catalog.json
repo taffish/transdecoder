@@ -1,0 +1,31 @@
+{
+  "schema": "taffish.transdecoder.evidence.v1",
+  "members": [
+    {
+      "id": "pfam-example-v7",
+      "version": "TransDecoder-v7.0.0",
+      "kind": "pfam",
+      "license": "Upstream miniature Pfam teaching fixture; review Pfam distribution terms",
+      "license_url": "https://www.ebi.ac.uk/interpro/about/pfam/",
+      "source": "https://raw.githubusercontent.com/TransDecoder/TransDecoder/47cedc9ee71d92e6ca0be5f3e1243616309588ca/sample_data/cufflinks_example/mini_Pfam-A.hmm.gz",
+      "encoding": "gzip",
+      "bytes": 2401267,
+      "sha256": "5a43129a53d309d2b2db312d9a94a21605812078fcbfcc5514f23417b6cdfb5c",
+      "unpacked_bytes": 11828982,
+      "unpacked_sha256": "07dcfc5f93a196e76f9446d4aa09591f119bfc7cfdb210d42a1c8a281ec936e1"
+    },
+    {
+      "id": "protein-example-v7",
+      "version": "TransDecoder-v7.0.0",
+      "kind": "protein",
+      "license": "Upstream miniature Swiss-Prot teaching fixture; review UniProt attribution/terms",
+      "license_url": "https://www.uniprot.org/help/license",
+      "source": "https://raw.githubusercontent.com/TransDecoder/TransDecoder/47cedc9ee71d92e6ca0be5f3e1243616309588ca/sample_data/cufflinks_example/mini_sprot.db.pep.gz",
+      "encoding": "gzip",
+      "bytes": 60149,
+      "sha256": "c7040672d923f910a4fd18ef397bd9816bdedf7026119e2675fd318063a26c54",
+      "unpacked_bytes": 124684,
+      "unpacked_sha256": "0f372d8e0211bf3fcbedb14cdecd06b764164b1ab6c386ab925974b6b62457ab"
+    }
+  ]
+}

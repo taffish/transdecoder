@@ -1,174 +1,83 @@
-# transdecoder
+# TransDecoder
 
-TAFFISH wrapper for [TransDecoder](https://github.com/TransDecoder/TransDecoder) 6.0.0, a command-line suite for identifying candidate protein-coding ORFs in transcript sequences and projecting predicted ORFs to genome coordinates when genome FASTA and GTF annotation are supplied.
+This TAFFISH tool packages the **Perl TransDecoder 7.0.0-r1 CLI**, not PyTransDecoder. It predicts candidate coding regions in transcript FASTA, optionally uses protein/HMM evidence, and projects predictions through a matching genome and GTF. Default command: `TransDecoder`; command mode also exposes the separate phases and utilities. Native Linux amd64 and arm64. No GPU, display or analysis-time network is required.
 
-Package identity:
+## What changed from 6.0
 
-- App: `transdecoder`
-- Command: `taf-transdecoder`
-- Kind: `tool`
-- TAFFISH release: `6.0.0-r1`
-- Container image: `ghcr.io/taffish/transdecoder:6.0.0-r1`
-- Upstream: `TransDecoder/TransDecoder` tag `TransDecoder-v6.0.0`
-- Runtime version banner: `TransDecoder 6.0.0`
-- Native platforms: `linux/amd64`, `linux/arm64`
+The [official release](https://github.com/TransDecoder/TransDecoder/releases/tag/TransDecoder-v7.0.0) lowers the default minimum ORF length from 100 to 50 amino acids. Without homology, selection now uses target–decoy q-values (default 0.05); `--precise` (0.01) and `--sensitive` (0.2) are alternatives, not additive. The default is **one best ORF per transcript**; use `--retain_multiple_orfs` when you intend to retain all passing non-overlapping ORFs. Start refinement now uses the upstream deterministic coding/UTR and Kozak comparison, not the previous PWM procedure. Exact ties have a defined positional ordering.
 
-## Usage
+Do not reuse v6 checkpoints, or reuse one working/output directory for different inputs or options. Work from the original input and use a fresh output for each run. Differences between versions are expected; the small package tests do not establish scientific equivalence. Record the input, resource release and checksum, genetic code, preset/parameters and TransDecoder version with results.
 
-Show TAFFISH wrapper help:
+## Installation and use
+
+After a release is indexed, use `taf update` and `taf install transdecoder`. From a writable working directory:
 
 ```sh
 taf-transdecoder --help
-```
-
-Show upstream help or version:
-
-```sh
-taf-transdecoder -- --help
 taf-transdecoder -- --version
+taf-transdecoder -- --help
+taf-transdecoder -t transcripts.fa -O result
+taf-transdecoder -t transcripts.fa --preset mammal --precise -O preset_result
+taf-transdecoder --genome genome.fa --gtf genes.gtf -O genome_result
+taf-transdecoder TransDecoder.LongOrfs -t transcripts.fa -O phased
+taf-transdecoder TransDecoder.Predict -t transcripts.fa --sensitive --retain_multiple_orfs -O phased
+taf-transdecoder fasta_prot_checker.pl result/transcripts.fa.transdecoder.pep
 ```
 
-Predict ORFs from transcript FASTA:
+Supply advanced decoy settings such as `--decoy_shuffles` and `--decoy_seed` to **TransDecoder.Predict**. The top-level script does not forward every advanced phase option; check that phase's help. With short or mostly partial input, upstream recommends a suitable reference preset over training on that small dataset. Use the genetic code appropriate to your input; for the bundled ciliate preset the code is `-G Tetrahymena`.
+
+### Paths, outputs and checkpoints
+
+Upstream Perl scripts interpolate paths into shell commands. Use trusted data, a simply named working directory and simple path components (letters, digits, dot, slash, underscore and hyphen). Quoting an upstream argument does **not** make whitespace or shell syntax in those paths safe. For a data file whose name contains spaces, use an alias before invoking TransDecoder, e.g. `ln -s 'sample reads.fa' tx.fa`, then `taf-transdecoder -t tx.fa -O result`. Do not evaluate filenames from untrusted users. TAFFISH command-mode helpers that take literal spaced arguments require preserving the inner quotes (e.g. `--catalog '"custom catalog.json"'`); the simple alias remains the recommended analysis route.
+
+A compressed transcript input may be unpacked into the current working directory; upstream reuses an existing nonempty file of the same basename. Prefer an uncompressed input and separate fresh working/output paths. Intermediate sequences, scores, evidence hits and checkpoints are written under `<input>.transdecoder_dir/`. Final outputs are `.transdecoder.pep`, `.cds`, `.gff3` and `.bed` (all prefixed by the input name); genome/GTF mode also yields genome-coordinate GFF3 and BED. Without a transcript FASTA that mode first builds `<gtf-stem>.cDNA.fasta`. The container installation and shared resources need no write access for ordinary analysis; leave the working directory and per-run temporary space writable.
+
+## Presets, optional evidence and sharing
+
+All seven release presets (mammal, insect, plant, fungus, apicomplexan, ciliate, green_alga) are small and shipped intact in `/opt/transdecoder/PerlLib/presets`. Their per-preset JSON and README identify training source/genetic code. No model download or per-account installation is needed. A compatible **custom** complete preset directory may be explicitly selected by path; it is input, is not chosen automatically and can be mounted read-only. Building new custom presets is a separate PyTransDecoder feature.
+
+Protein/Swiss-Prot FASTA and Pfam HMM evidence are optional, independently versioned resources. No production Pfam or Swiss-Prot database is included. Pass `--blast_search_pep proteins.fa --blast_tool diamond` (or `blastp`); the search index is built in the job's writable output. Pass `--pfam-search-db Pfam-A.hmm` for HMM evidence. With four valid HMMER sidecars (`.h3f/.h3i/.h3m/.h3p`) beside the HMM this path is read-only. Without them upstream tries to press the database **beside** the HMM, so prepare it before a read-only mount. FASTA/GTF, custom presets and precomputed evidence hits remain explicit user inputs, not implicit downloads.
+
+### Installing selected evidence
+
+`transdecoder-resources` installs **one named member at a time**. Its default catalog includes only two miniature, checksum-pinned test examples from this exact upstream source (not production databases). View the full JSON field values with `taf-transdecoder transdecoder-resources list`. To use a production release, provide your own trusted `--catalog catalog.json` with `schema: "taffish.transdecoder.evidence.v1"` and an array `members`. Each descriptor specifies a unique versioned `id`, `version`, `kind` (`protein` or `pfam`), `encoding` (`plain` or `gzip`), exact transferred `bytes`/`sha256`, exact `unpacked_bytes`/`unpacked_sha256`, fixed HTTPS `source`, and independent `license`/`license_url`. For a plain file the two identities must match. Obtain these values from the selected provider/trusted copy, not a moving latest URL. Download links: [Pfam release directory](https://ftp.ebi.ac.uk/pub/databases/Pfam/releases/), [UniProt downloads](https://www.uniprot.org/help/downloads). Review [Pfam](https://www.ebi.ac.uk/interpro/about/pfam/) or [UniProt terms](https://www.uniprot.org/help/license) for the exact data; the app's software license does not grant third-party data rights. Include attribution required by the provider. Reserved example identities cannot be replaced.
 
 ```sh
-taf-transdecoder \
-  -t transcripts.fa \
-  -m 100 \
-  -T 500 \
-  --single_best_only \
-  -O transdecoder-out
+store="$HOME/.local/share/taffish/resources/transdecoder"
+mkdir -p -m 0755 "$store"
+TAFFISH_TRANSDECODER_RESOURCE_INSTALL_ROOT="$store" taf-transdecoder \
+  transdecoder-resources install --member pfam-example-v7 --dry-run
+TAFFISH_TRANSDECODER_RESOURCE_INSTALL_ROOT="$store" taf-transdecoder \
+  transdecoder-resources install --member pfam-example-v7 --accept-license --allow-download
+# Offline alternative: --local-file mini_Pfam-A.hmm.gz instead of --allow-download.
+TAFFISH_TRANSDECODER_RESOURCE_ROOT="$store" taf-transdecoder transdecoder-resources verify
+TAFFISH_TRANSDECODER_RESOURCE_ROOT="$store" taf-transdecoder -t transcripts.fa \
+  --pfam-search-db /transdecoder-resources/pfam-example-v7/Pfam-A.hmm -O demo
 ```
 
-Run the two phase-specific commands explicitly:
+Dry-run displays terms, source, destination, preparation, size and free-space estimate. There is no automatic transfer, installation or scientific selection. HTTPS download is opt-in; an installation retains the original compressed source when applicable, decoded evidence, pressed indexes for Pfam and a verified receipt. A repeated install validates and reuses an existing complete member. Interruption keeps a private partial; retry the same identity to resume. For a corrupt partial use explicit `--restart` to reset just that transfer; published members are never replaced. Unknown entries, broken stores or checksum mismatches cause failure. Use a fresh versioned member/root to replace an installed member. A persistent private lock file is normal; the kernel unlocks it when its owning process exits. Treat the evidence store as administrator/single-installer-writable, not a directory writable by other users.
+
+### Personal roots, administrator roots and three backends
+
+The installer mounts only a pre-created, real, writable directory given by `TAFFISH_TRANSDECODER_RESOURCE_INSTALL_ROOT` at `/resource-install`. Set it whenever installing. An administrator can install once for ordinary users to reuse read-only (system-wide). With the administrator's configured runtime: use 0755 traversable public roots/directories and 0644 data (no group/other write); retain 0700 private partials. Do not change shared modes from ordinary analysis. The wrapper never calls sudo.
+
+For reading: explicit `TAFFISH_TRANSDECODER_RESOURCE_ROOT` wins. Otherwise discovery tries the user's TAFFISH data home, then the TAFFISH system home (normally `/usr/local/share/taffish`), then `/opt/taffish/resources/transdecoder`. The first detected store must validate in full; a bad explicit or higher-priority store fails instead of silently falling through. Automatic discovery uses host Python 3 and mounts the resolved root read-only at `/transdecoder-resources`. Use `TAFFISH_TRANSDECODER_RESOURCE_AUTO_MOUNT=0` for manual setup or to opt out. Choose simply named physical mount roots. To mount an already verified store manually:
 
 ```sh
-taf-transdecoder TransDecoder.LongOrfs \
-  -t transcripts.fa \
-  -m 100 \
-  -O transdecoder-out
-
-taf-transdecoder TransDecoder.Predict \
-  -t transcripts.fa \
-  --single_best_only \
-  -O transdecoder-out
+export TAFFISH_TRANSDECODER_RESOURCE_AUTO_MOUNT=0
+TAFFISH_CONTAINER_BACKEND=docker TAFFISH_DOCKER_RUN_ARGS="-v $store:/transdecoder-resources:ro" taf-transdecoder transdecoder-resources verify
+TAFFISH_CONTAINER_BACKEND=podman TAFFISH_PODMAN_RUN_ARGS="-v $store:/transdecoder-resources:ro" taf-transdecoder transdecoder-resources verify
+TAFFISH_CONTAINER_BACKEND=apptainer TAFFISH_APPTAINER_RUN_ARGS="--bind $store:/transdecoder-resources:ro" taf-transdecoder transdecoder-resources verify
 ```
 
-Predict ORFs from genome FASTA plus GTF and propagate them back to genome coordinates:
+The same three mount syntaxes can bind an administrator-prepared custom model directory to e.g. `/custom:ro`; give `--preset /custom` explicitly. Docker and Podman run native OCI; Apptainer runs a real read-only SIF on Linux.
 
-```sh
-taf-transdecoder \
-  --genome genome.fa \
-  --gtf transcripts.gtf \
-  -O transdecoder-out
-```
+## Distribution and optional plotting
 
-Use protein homology evidence with DIAMOND:
+Source: [TransDecoder-v7.0.0](https://github.com/TransDecoder/TransDecoder/releases/tag/TransDecoder-v7.0.0), commit `47cedc9ee71d92e6ca0be5f3e1243616309588ca`, archive SHA256 `f9448230f823395ebac7c70a728c79b48cebf14fdba7de7e58a4ac5c9c75a571`. The Perl code and seven preset trees are unchanged. The image contains Ubuntu runtime packages, Perl/URI, Python, DIAMOND, NCBI BLAST+, HMMER, ParaFly and ffindex. The old Pfam helper's path assumptions are handled by environment and compatibility links rather than patching the method. It does not provide a cluster MPI scheduler.
 
-```sh
-taf-transdecoder \
-  -t transcripts.fa \
-  --blast_search_pep reviewed_proteins.fa \
-  --blast_tool diamond \
-  --blast_threads 8 \
-  -O transdecoder-out
-```
+The main program does not generate an interactive script, open a window or require R/Matplotlib. The upstream exploratory script `util/misc/plot_indiv_seq_likelihood_profile.py` is retained as source. It separately reads an ORF from the CDS via samtools and displays a plot with NumPy/Matplotlib. If needed, run that original script in an independently equipped local environment with trusted input; it is **not** an offline HTML report. No desktop, browser server, noVNC or legacy PWM R plotting stack is provided. [PyTransDecoder](https://github.com/TransDecoder/PyTransDecoder) is a separate successor recommended upstream, not a silent replacement or dependency of this Perl package.
 
-Use BLAST+ instead of DIAMOND:
+## License, citation and validation
 
-```sh
-taf-transdecoder \
-  -t transcripts.fa \
-  --blast_search_pep reviewed_proteins.fa \
-  --blast_tool blastp \
-  --blast_threads 8 \
-  -O transdecoder-out
-```
-
-Use Pfam/HMMER evidence:
-
-```sh
-taf-transdecoder \
-  -t transcripts.fa \
-  --pfam-search-db Pfam-A.hmm \
-  -O transdecoder-out
-```
-
-## Packaged Commands
-
-The default upstream command is:
-
-- `TransDecoder`
-
-TAFFISH command mode is enabled, so helper commands can be called as `taf-transdecoder <command> ...`. The image includes the upstream phase commands and common utilities, including:
-
-- `TransDecoder.LongOrfs`
-- `TransDecoder.Predict`
-- `gtf_genome_to_cdna_fasta.pl`
-- `gtf_to_alignment_gff3.pl`
-- `cdna_alignment_orf_to_genome_orf.pl`
-- `fasta_prot_checker.pl`
-- `pfam_runner.pl`
-
-The image also packages common optional runtime tools used by TransDecoder workflows:
-
-- DIAMOND: `diamond`
-- BLAST+: `makeblastdb`, `blastp`
-- HMMER: `hmmsearch`, `hmmscan`, `hmmpress`
-- ParaFly and ffindex helpers
-- Perl, Python 3, bash, gzip, grep, and wc
-
-## Inputs and Outputs
-
-Transcript mode requires a transcript FASTA supplied with `-t` or `--transcripts`.
-
-Upstream TransDecoder accepts `.gz` transcript FASTA, but `TransDecoder.LongOrfs` and `TransDecoder.Predict` uncompress it to a basename-matched FASTA in the current working directory before continuing. To keep runs tidy, either provide an uncompressed FASTA or run from a work directory where that temporary uncompressed FASTA is acceptable.
-
-Genome mode requires both `--genome genome.fa` and `--gtf transcripts.gtf`. If `-t` is not supplied, TransDecoder derives a cDNA FASTA in the output directory from the GTF and genome FASTA.
-
-Optional evidence inputs:
-
-- `--blast_search_pep proteins.fa` for protein homology evidence.
-- `--blast_tool diamond` or `--blast_tool blastp`.
-- `--pfam-search-db Pfam-A.hmm` for Pfam/HMMER evidence. TransDecoder runs `hmmpress` automatically if pressed HMMER sidecar files are absent.
-
-Typical final outputs in `-O/--output_dir`:
-
-```text
-<transcripts>.transdecoder.pep
-<transcripts>.transdecoder.cds
-<transcripts>.transdecoder.gff3
-<transcripts>.transdecoder.bed
-<transcripts>.transdecoder_dir/
-```
-
-Genome plus GTF mode also writes:
-
-```text
-<transcripts>.transdecoder.genome.gff3
-```
-
-Homology runs additionally write evidence outputs such as `blastp.outfmt6` and `pfam.domtblout` under `<transcripts>.transdecoder_dir/`.
-
-## Platform
-
-This app is built from the upstream `TransDecoder-v6.0.0` source tarball on Ubuntu 24.04 and declares native `linux/amd64` and `linux/arm64` container builds. It does not download databases or models at runtime.
-
-## Boundaries
-
-This is a tool app, not a TAFFISH flow. It exposes upstream TransDecoder and does not perform transcript assembly, read alignment, evidence database download, functional annotation, or downstream annotation curation.
-
-The image does not bundle large biological databases such as Swiss-Prot, NR, Pfam-A, or organism-specific annotation resources. Provide these explicitly when using homology or Pfam evidence.
-
-The upstream `util/PWM` and `util/misc` directories include R plotting and exploratory helper scripts. Core ORF prediction does not require those plots, and this TAFFISH image does not promise a complete R/Bioconductor plotting runtime. Use `--no_refine_starts` when start codon PWM refinement and its optional plot side effects are not desired.
-
-Smoke tests check the version/help surfaces, core transcript-mode prediction, phase-specific `LongOrfs` and `Predict` commands, DIAMOND/Pfam-assisted genome-mode prediction, and the packaged external helpers. They do not validate every genetic code, every homology database, or biological suitability for a particular annotation project.
-
-## Metadata
-
-- Upstream repository: <https://github.com/TransDecoder/TransDecoder>
-- Upstream documentation: <https://github.com/TransDecoder/TransDecoder/wiki>
-- Upstream release: <https://github.com/TransDecoder/TransDecoder/releases/tag/TransDecoder-v6.0.0>
-- Upstream license: BSD-3-Clause-style Broad Institute license
-- Citation: Haas et al. 2013. `De novo transcript sequence reconstruction from RNA-seq using the Trinity platform for reference generation and analysis.`
-- DOI: `10.1038/nprot.2013.084`
-- PMID: `23845962`
+TAFFISH packaging is Apache-2.0. The original Broad BSD-3-Clause-style notice, upstream README and model provenance are retained under `/opt/transdecoder`. Optional external data have separate terms. Cite Haas et al. (2013), Nature Protocols, [DOI 10.1038/nprot.2013.084](https://doi.org/10.1038/nprot.2013.084), PMID 23845962, and report version and reference sources. Validation uses synthetic or upstream miniature examples to check software behavior, not annotation quality, production resources or the full upstream suite. Image sizes and release-specific validation belong in the release notes.

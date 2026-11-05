@@ -1,2 +1,38 @@
-<taf-app:container:ghcr.io/taffish/transdecoder:6.0.0-r1>
+<shell>
+# Expose a verified optional evidence store; never choose a species or scientific input.
+td_fail() { printf >&2 'taf-transdecoder: %s\n' "$1"; exit 64; }
+td_safe() {
+    case "$1" in ''|*[!A-Za-z0-9_./@+-]*) return 1 ;; *) return 0 ;; esac
+}
+td_install=
+if test "${TAFFISH_TRANSDECODER_RESOURCE_INSTALL_ROOT+x}" = x; then
+    td_install=${TAFFISH_TRANSDECODER_RESOURCE_INSTALL_ROOT:-}
+    test -d "$td_install" && test -w "$td_install" && ! test -L "$td_install" || td_fail 'RESOURCE_INSTALL_ROOT must be an existing writable real directory'
+    td_install=$(CDPATH= cd "$td_install" && pwd -P)
+    td_safe "$td_install" || td_fail 'install root contains characters unsafe for a runtime mount; use a simple physical path or manual bind'
+fi
+td_root=
+case "${TAFFISH_TRANSDECODER_RESOURCE_AUTO_MOUNT:-1}" in
+    0) ;;
+    1)
+        if test -z "$td_install"; then
+            if test "${TAFFISH_TRANSDECODER_RESOURCE_ROOT+x}" = x; then
+                td_root=${TAFFISH_TRANSDECODER_RESOURCE_ROOT:-}
+                test -n "$td_root" || td_fail 'RESOURCE_ROOT is empty'
+            else
+                for td_path in "${TAFFISH_USER_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/taffish}/resources/transdecoder" "${TAFFISH_SYSTEM_HOME:-/usr/local/share/taffish}/resources/transdecoder" /opt/taffish/resources/transdecoder; do
+                    if test -e "$td_path" || test -L "$td_path"; then td_root=$td_path; break; fi
+                done
+            fi
+            if test -n "$td_root"; then
+                test -d "$td_root" || td_fail 'selected resource root is missing or a broken link'
+                td_root=$(CDPATH= cd "$td_root" && pwd -P)
+                td_safe "$td_root" || td_fail 'resource root contains characters unsafe for a runtime mount; use a safe path or manual bind'
+                command -v python3 >/dev/null 2>&1 || td_fail 'automatic resource validation requires host Python 3; disable discovery and use the documented verified manual bind'
+                python3 -I -B "::*LOADDIR*::/resource_validation.py" "$td_root" || td_fail 'resource validation failed; verify/repair the explicit root or set TAFFISH_TRANSDECODER_RESOURCE_AUTO_MOUNT=0'
+            fi
+        fi ;;
+    *) td_fail 'RESOURCE_AUTO_MOUNT must be 0 or 1' ;;
+esac
+<taf-app:container:ghcr.io/taffish/transdecoder:7.0.0-r1$@[docker: --user=$(id -u):$(id -g)][podman: --userns=keep-id --user=$(id -u):$(id -g)][docker/podman: $(if test -n "$td_install"; then printf -- '--volume=%s:/resource-install' "$td_install"; fi) $(if test -n "$td_root"; then printf -- '--volume=%s:/transdecoder-resources:ro' "$td_root"; fi)][apptainer: $(if test -n "$td_install"; then printf -- '--bind=%s:/resource-install' "$td_install"; fi) $(if test -n "$td_root"; then printf -- '--bind=%s:/transdecoder-resources:ro' "$td_root"; fi)]>
 TransDecoder ::*ARGV*::

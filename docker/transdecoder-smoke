@@ -1,0 +1,112 @@
+#!/usr/bin/python3 -I
+"""Small independent, offline packaging contracts. Never use another smoke's output."""
+import contextlib, gzip, hashlib, json, os, re, shutil, signal, subprocess, sys, tempfile
+from pathlib import Path
+root=Path('/opt/transdecoder'); cf=root/'sample_data/cufflinks_example'
+def ok(value,detail):
+    if not value:raise RuntimeError(detail)
+def cmd(*argv,want=True,expect=None):
+    global latest
+    args=[str(i) for i in argv];r=subprocess.run(args,text=True,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    latest=r.stdout[-3500:]
+    if (r.returncode==0)!=want:
+        print('command:',args,'exit:',r.returncode,'\n'+latest,file=sys.stderr);raise SystemExit(r.returncode or 1)
+    if expect:ok(expect in r.stdout,repr(expect)+' not in '+latest)
+    return r.stdout
+def extract(src,dest):
+    with gzip.open(src,'rb') as inp,open(dest,'wb') as out:shutil.copyfileobj(inp,out)
+def tx():
+    src=root/'sample_data/simple_transcriptome_target/Trinity.fasta.gz'
+    with gzip.open(src,'rt') as inp,open('tx.fa','w') as out:
+        count=0
+        for line in inp:
+            if line.startswith('>'):count+=1
+            if count>30:break
+            out.write(line)
+def output(d,name='tx.fa'):
+    base=Path(d)/(name+'.transdecoder.')
+    files=[Path(str(base)+e) for e in ('pep','cds','gff3','bed')]
+    for f in files:ok(f.is_file() and f.stat().st_size>0,'missing output '+str(f))
+    ok('ORF type:' in files[0].read_text() and '\tmRNA\t' in files[2].read_text(),'missing ORF/GFF features')
+    return files
+def run(mode):
+    if mode=='interface':
+        ok(cmd('TransDecoder','--version').strip()=='TransDecoder 7.0.0','runtime version')
+        cmd('TransDecoder','--help',expect='--preset')
+        for name,token in [('TransDecoder.LongOrfs','minimum'),('TransDecoder.Predict','--max_qvalue')]:
+            r=subprocess.run([name,'-h'],capture_output=True,text=True)
+            ok(token.lower() in (r.stdout+r.stderr).lower(),'wrong phase help: '+name)
+        cmd('perl','-MURI::Escape','-MGene_obj','-MPresets','-e','1')
+        cmd('perl',root/'__testing/test_decoys.pl',expect='q-values')
+        for x in ['ffindex_apply_mpi','ffindex_from_fasta','ParaFly','hmmscan','hmmpress','hmmsearch','blastp','makeblastdb','diamond']:
+            ok(shutil.which(x),'missing '+x)
+        return
+    if mode=='resources':
+        Path('store').mkdir(mode=0o755)
+        for kind,name in [('protein','mini_sprot.db.pep.gz'),('pfam','mini_Pfam-A.hmm.gz')]:
+            base=['transdecoder-resources','install','--root','store','--member',kind+'-example-v7','--local-file',cf/name]
+            cmd(*base,'--dry-run',expect='license_acceptance_required')
+            cmd(*base,want=False,expect='accept-license')
+            cmd(*base,'--accept-license',expect='INSTALLED')
+            cmd(*base,'--accept-license',expect='ALREADY VERIFIED')
+        cmd('transdecoder-resources','verify','--root','store',expect='VERIFIED 2')
+        file=Path('store/pfam-example-v7/Pfam-A.hmm.h3p')
+        with file.open('r+b') as f:f.write(b'BAD!')
+        cmd('transdecoder-resources','verify','--root','store',want=False,expect='mismatch')
+        cmd('transdecoder-resources','install','--root','store','--member','protein-example-v7','--dry-run',want=False,expect='mismatch')
+        return
+    if mode=='models':
+        expected={'mammal','insect','plant','fungus','apicomplexan','ciliate','green_alga'}
+        pd=root/'PerlLib/presets';ok({d.name for d in pd.iterdir() if d.is_dir()}==expected,'preset inventory')
+        for k in sorted(expected):
+            d=pd/k; m=json.loads((d/'preset.json').read_text());ok(m['name']==k and bool(m['genetic_code']),'descriptor '+k)
+            for f in ('training_orfs.cds.gz','thresholds.tsv.gz','hexamer.scores.gz'):
+                with gzip.open(d/f,'rb') as inp:ok(len(inp.read())>0,'empty '+k+'/'+f)
+            ok((d/'kozak.tsv').stat().st_size>0,k+' Kozak')
+            cmd('perl','-MPresets','-e','my $p=Presets->new($ARGV[0]); die unless $p->level(0.05)>0',k)
+        return
+    if mode=='genome' or mode=='blast':
+        for original,dst in [('mini_sprot.db.pep.gz','proteins.fa'),('mini_Pfam-A.hmm.gz','pfam.hmm'),('test.genome.fasta.gz','genome.fa'),('transcripts.gtf.gz','ex.gtf')]:extract(cf/original,dst)
+        if mode=='genome':
+            cmd('TransDecoder','--genome','genome.fa','--gtf','ex.gtf','--blast_search_pep','proteins.fa','--blast_tool','diamond','--pfam-search-db','pfam.hmm','--preset','mammal','-O','result')
+            output('result','ex.cDNA.fasta')
+            base=Path('result/ex.cDNA.fasta.transdecoder')
+            for ext in ('.genome.gff3','.genome.bed','_dir/pfam.domtblout','_dir/blastp.outfmt6'):ok(Path(str(base)+ext).stat().st_size>0,'missing '+ext)
+        else:
+            tx();cmd('TransDecoder','-t','tx.fa','--blast_search_pep','proteins.fa','--blast_tool','blastp','--preset','mammal','-O','result')
+            output('result');ok(Path('result/tx.fa.transdecoder_dir/blastp.outfmt6').is_file(),'BLAST results')
+        return
+    tx()
+    if mode=='reject':
+        cmd('TransDecoder','--genome','missing','-O','bad',want=False,expect='provided together')
+        cmd('TransDecoder','-t','tx.fa','--blast_tool','invalid',want=False,expect='blast_tool')
+        cmd('TransDecoder','-t','tx.fa','--pfam-search-db','absent','-O','bad',want=False,expect='file not found')
+        cmd('TransDecoder','-t','tx.fa','--preset','no_such_model','-O','bad-model',want=False,expect='no preset')
+        ok(not Path('bad-model/tx.fa.transdecoder.pep').exists(),'false success')
+        return
+    if mode=='phases':
+        cmd('TransDecoder.LongOrfs','-t','tx.fa','-O','ph');s=Path('ph/tx.fa.transdecoder_dir')
+        ok(json.loads((s/'longorfs.params.json').read_text())['min_protein_length']==50,'v7 minimum ORF length')
+        cmd('TransDecoder.Predict','-t','tx.fa','-O','ph','--precise','--sensitive',want=False,expect='use only one')
+        cmd('TransDecoder.Predict','-t','tx.fa','-O','ph','--preset','mammal','--sensitive','--retain_multiple_orfs')
+        output('ph');ok((s/'preset_qvalues.tsv').stat().st_size>0,'missing preset thresholds');return
+    if mode=='learned':
+        msg=cmd('TransDecoder','-t','tx.fa','-T','10','--sensitive','--retain_multiple_orfs','-O','learning')
+        ok('Consider --preset' in msg,'small training set warning');output('learning')
+        ok(any(p.stat().st_size for p in Path('learning/tx.fa.transdecoder_dir').glob('*qvalues*')),'no decoy q-values');return
+    if mode=='preset':
+        groups=[]
+        for d in ('one','two'):
+            cmd('TransDecoder','-t','tx.fa','--preset','mammal','--precise','-O',d);groups.append([x.read_bytes() for x in output(d)])
+        ok(groups[0]==groups[1],'nondeterministic v7 predictions')
+        ids=[s.split()[0].rsplit('.p',1)[0] for s in groups[0][0].decode().splitlines() if s.startswith('>')];ok(len(set(ids))==len(ids)>0,'not one ORF per transcript')
+        return
+    raise ValueError('unknown smoke '+mode)
+if __name__=='__main__':
+    latest='';mode=sys.argv[1] if len(sys.argv)==2 else 'invalid'
+    try:
+        with tempfile.TemporaryDirectory(prefix='td-smoke-') as d:
+            os.chdir(d);run(mode);os.chdir('/')
+        print('TD_SMOKE_PASS',mode)
+    except BaseException as e:
+        print('transdecoder-smoke stage='+mode+' error='+str(e)+'\n'+latest,file=sys.stderr);raise

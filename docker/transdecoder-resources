@@ -1,0 +1,217 @@
+#!/usr/bin/python3 -I
+"""Install one explicitly selected, checksum-pinned optional TransDecoder evidence member."""
+import argparse, ctypes, errno, fcntl, gzip, hashlib, json, os, shutil, signal, stat, subprocess, sys
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+sys.dont_write_bytecode = True
+here = Path(__file__).resolve().parent
+sys.path.insert(0, str(here if (here/'resource_validation.py').is_file() else here.parent/'src'))
+import resource_validation as v
+class Interrupted(Exception):
+    def __init__(self, signum):
+        self.signum = signum
+
+def interrupt(signum, frame):
+    # Preserve the first signal status; repeated forwarding must not abort cleanup.
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, signal.SIG_IGN)
+    raise Interrupted(signum)
+
+def download(cmd, pass_fds=()):
+    # Block signals until registration; clean up only the owned child session.
+    signals = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+    child = None
+    try:
+        child = subprocess.Popen(cmd, start_new_session=True, pass_fds=pass_fds,
+                                 preexec_fn=lambda: signal.pthread_sigmask(signal.SIG_SETMASK, previous))
+    finally:
+        try:
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+        except BaseException:
+            if child is not None and child.poll() is None:
+                child.terminate()
+                child.wait(timeout=10)
+            raise
+    try:
+        return child.wait()
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+def promote(stage, target):
+    # Linux atomic no-replace promotion also protects existing empty targets.
+    libc = ctypes.CDLL(None, use_errno=True)
+    rename = libc.renameat2
+    if rename(-100, os.fsencode(stage), -100, os.fsencode(target), 1):
+        err = ctypes.get_errno()
+        if err in (errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
+            raise OSError(err, 'filesystem does not support atomic no-replace promotion; '
+                          'completed partial retained at ' + str(stage.resolve()) + '; '
+                          'retry on a supporting filesystem/backend (e.g. native Linux or Podman); '
+                          'existing resources were not overwritten', str(target))
+        raise OSError(err, os.strerror(err), str(target))
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for b in iter(lambda: f.read(1024 * 1024), b''):
+            h.update(b)
+    return h.hexdigest()
+
+def canonical(data):
+    return json.dumps(data, sort_keys=True, separators=(',', ':')).encode()
+
+def dirfd(stack, path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    stack.callback(os.close, fd)
+    return fd, Path('/proc/self/fd') / str(fd)
+
+
+def bound(path, fd):
+    if not os.path.samestat(path.stat(follow_symlinks=False), os.fstat(fd)):
+        raise ValueError('staging/root identity changed; recovery data retained')
+
+
+@contextmanager
+def owned_file(path, create=True):
+    fd = os.open(path, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK |
+                 (os.O_CREAT if create else 0), 0o644)
+    with os.fdopen(fd, 'r+b', buffering=0) as stream:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1:
+            raise ValueError('unsafe owner/type/link count in private staging: ' + path.name)
+        bound(path, fd)
+        yield stream
+        bound(path, fd)
+
+
+def metadata(path, value):
+    with owned_file(path) as stream:
+        stream.truncate(0); stream.write(value.encode()); os.fchmod(stream.fileno(), 0o644)
+
+
+
+def ensure(ok, msg):
+    if not ok: raise ValueError(str(msg))
+def isize(s):
+    native=s['unpacked_bytes'];return (s['bytes'] if s['encoding']=='gzip' else 0)+native*(5 if s['kind']=='pfam' else 1)+16*1024**2
+def run(a):
+    candidates=v.catalog(a.catalog) if a.catalog else v.reserved()
+    for s in candidates.values():v.checked(s)
+    if a.action=='list': print(json.dumps(list(candidates.values()),indent=2));return
+    if a.action=='verify':
+        members=v.root_check(a.root.resolve(strict=True));print('VERIFIED',len(members));return
+    ensure(a.member in candidates,'select exactly one member from the catalog');s=candidates[a.member]
+    logical=a.root.absolute()
+    if a.dry_run:
+        if logical.is_dir():v.root_check(logical.resolve(strict=True),empty=True)
+        print(json.dumps(dict(member=s,destination=str(logical/s['id']),estimated_free_bytes=isize(s),network=bool(a.allow_download and not a.local_file),license_acceptance_required=True,hmmpress=s['kind']=='pfam'),indent=2));return
+    physical=logical.resolve(strict=True);v.root_check(physical,empty=True)
+    with ExitStack() as callbacks:
+        rfd,root=dirfd(callbacks,physical)
+        def rootbound():
+            ensure(logical.resolve(strict=True)==physical,'resource root alias changed');bound(physical,rfd)
+        rootbound();target=root/s['id']
+        if target.exists() or target.is_symlink():
+            v.member(target,s);print('ALREADY VERIFIED',s['id']);return
+        ensure(a.accept_license,'review the resource license and pass --accept-license')
+        ensure(bool(a.local_file)!=bool(a.allow_download),'choose --local-file or explicitly --allow-download')
+        lock=root/'.transdecoder.lock'
+        fd=os.open(lock,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+        with os.fdopen(fd,'r+b') as handle:
+            st=os.fstat(fd)
+            ensure(stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and st.st_nlink==1 and not st.st_mode&0o077,'unsafe lock')
+            bound(lock,fd);fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB);rootbound();v.root_check(physical,empty=True)
+            if target.exists() or target.is_symlink():
+                v.member(target,s);print('ALREADY VERIFIED',s['id']);return
+            key='.partial-'+hashlib.sha256(canonical(s)).hexdigest()
+            partial=root/key;partial.mkdir(mode=0o700,exist_ok=True)
+            pfd,pbase=dirfd(callbacks,partial);ps=os.fstat(pfd)
+            ensure(ps.st_uid==os.getuid() and not ps.st_mode&0o077,'foreign/insecure partial')
+            ensure(not set(x.name for x in pbase.iterdir())-{'member'},'unknown partial contents; preserve and inspect')
+            entry=pbase/'member';entry.mkdir(mode=0o700,exist_ok=True)
+            mfd,stage=dirfd(callbacks,entry);ms=os.fstat(mfd);ensure(ms.st_uid==os.getuid() and not ms.st_mode&0o022,'unsafe member staging')
+            def guard():
+                rootbound();bound(lock,fd);bound(partial,pfd);bound(entry,mfd)
+            guard()
+            allow=v.files(s)|v.MARKERS
+            for f in stage.iterdir():
+                st=f.lstat()
+                ensure(f.name in allow and stat.S_ISREG(st.st_mode) and st.st_uid==os.getuid() and st.st_nlink==1,'unexpected staging entry: '+f.name)
+            n=v.native(s);source=stage/('source.gz' if s['encoding']=='gzip' else n)
+            offset=source.stat().st_size if source.exists() else 0
+            needed=isize(s)-(0 if a.restart else min(offset,s['bytes']))
+            ensure(shutil.disk_usage(root).free>=needed,'insufficient free space; required '+str(needed))
+            if a.restart and source.exists():
+                with owned_file(source,False) as out:out.truncate(0)
+                offset=0
+            ensure(offset<=s['bytes'],'oversized private partial; inspect or explicitly --restart')
+            if offset<s['bytes']:
+                print('FETCH',s['id'],'offset',offset,flush=True)
+                with owned_file(source) as out:
+                    if a.local_file:
+                        ensure(a.local_file.is_file() and a.local_file.stat().st_size==s['bytes'],'offline source size mismatch')
+                        with a.local_file.open('rb') as inp:
+                            for b in iter(lambda: out.read(1024*1024),b''):
+                                ensure(inp.read(len(b))==b,'corrupt partial prefix; use --restart')
+                            shutil.copyfileobj(inp,out,1024*1024)
+                    else:
+                        dest='/proc/self/fd/'+str(out.fileno())
+                        rc=download(['curl','-fLsS','--retry','2','--proto','=https','--proto-redir','=https','--connect-timeout','20','--speed-time','60','--speed-limit','1024','--continue-at','-','--output',dest,s['source']],(out.fileno(),))
+                        ensure(rc==0,'curl exit '+str(rc)+'; verified members unchanged, retry to resume')
+                    out.flush();os.fsync(out.fileno())
+            guard()
+            ensure(source.stat().st_size==s['bytes'] and digest(source)==s['sha256'],'source SHA256/size mismatch; old members untouched, use --restart for this partial')
+            if s['encoding']=='gzip':
+                with gzip.open(source,'rb') as inp,owned_file(stage/n) as out:
+                    out.truncate(0);total=0
+                    for block in iter(lambda:inp.read(1024*1024),b''):
+                        total+=len(block);ensure(total<=s['unpacked_bytes'],'decompressed size exceeds descriptor');out.write(block)
+                    out.flush();os.fsync(out.fileno())
+            payload=stage/n
+            ensure(payload.stat().st_size==s['unpacked_bytes'] and digest(payload)==s['unpacked_sha256'],'unpacked size/SHA256 mismatch')
+            with payload.open('rb') as f:
+                ensure(f.readline(8192).startswith(b'HMMER3/' if s['kind']=='pfam' else b'>'),'content type mismatch')
+            if s['kind']=='pfam':
+                for ext in 'fimp':
+                    old=stage/(n+'.h3'+ext)
+                    if old.exists():
+                        with owned_file(old,False):pass
+                        guard();old.unlink()
+                print('HMM_PRESS',s['id'],flush=True)
+                ensure(download(['hmmpress',str(payload)],(mfd,))==0,'hmmpress failed; staging retained')
+                ensure(all((stage/(n+'.h3'+k)).stat().st_size>0 for k in 'fimp'),'incomplete pressed HMM')
+            for k in v.files(s):
+                with owned_file(stage/k,False) as f:os.fchmod(f.fileno(),0o644)
+            metadata(stage/'RECEIPT.json',json.dumps(s,sort_keys=True,indent=2)+'\n')
+            metadata(stage/'SHA256SUMS',''.join(digest(stage/k)+'  '+k+'\n' for k in sorted(v.files(s)|{'RECEIPT.json'})))
+            metadata(stage/'READY',digest(stage/'SHA256SUMS')+'\n')
+            guard();v.member(stage,s,private=True);v.root_check(physical,empty=True);os.fchmod(mfd,0o755)
+            oldmask=signal.pthread_sigmask(signal.SIG_BLOCK,{signal.SIGHUP,signal.SIGINT,signal.SIGTERM})
+            try:
+                guard();promote(entry,target);bound(target,mfd);bound(partial,pfd);partial.rmdir();os.fsync(rfd)
+            finally:signal.pthread_sigmask(signal.SIG_SETMASK,oldmask)
+            v.root_check(physical);print('INSTALLED',s['id'])
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('action',choices=['list','install','verify']);p.add_argument('--catalog',type=Path)
+    p.add_argument('--member');p.add_argument('--root',type=Path)
+    p.add_argument('--local-file',type=Path);p.add_argument('--allow-download',action='store_true')
+    p.add_argument('--accept-license',action='store_true');p.add_argument('--restart',action='store_true')
+    p.add_argument('--dry-run',action='store_true')
+    a=p.parse_args()
+    if (a.restart or a.dry_run or a.allow_download or a.local_file or a.accept_license) and a.action!='install':p.error('installation flags require install')
+    a.root=a.root or Path('/resource-install' if a.action=='install' else '/transdecoder-resources')
+    os.umask(0o022)
+    for n in (signal.SIGINT,signal.SIGTERM,signal.SIGHUP):signal.signal(n,interrupt)
+    run(a)
+if __name__=='__main__':
+    try:main()
+    except Interrupted as e:print('transdecoder-resources: interrupted; installed resources unchanged, retry to resume',file=sys.stderr);sys.exit(128+e.signum)
+    except (KeyError,OSError,TypeError,ValueError,RuntimeError) as e:print('transdecoder-resources: '+str(e),file=sys.stderr);sys.exit(1)
