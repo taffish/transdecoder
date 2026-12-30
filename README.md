@@ -8,6 +8,16 @@ TransDecoder predicts coding regions in transcript sequences and can project the
 
 **[Installation](#installation) · [Quick Start](#quick-start) · [Usage](#usage) · [Inputs and Outputs](#inputs-and-outputs) · [Technical Details](#technical-details) · [Citation](#license-and-citation)**
 
+## What's Included
+
+**Perl TransDecoder 7.0.0** includes all seven release presets. Select `TransDecoder` after the launcher for the main program or name a separate script.
+
+- **Prediction** includes `TransDecoder.LongOrfs` and `TransDecoder.Predict`.
+- **Conversion and checks** include `gtf_genome_to_cdna_fasta.pl`, `gtf_to_alignment_gff3.pl`, `cdna_alignment_orf_to_genome_orf.pl` and `fasta_prot_checker.pl`.
+- **Homology evidence** tools include `pfam_runner.pl`, `diamond`, `blastp`, `makeblastdb`, `hmmsearch`, `hmmpress` and `hmmscan`.
+
+Production Pfam and Swiss-Prot datasets are separate. `transdecoder-resources` supports local files and explicit downloads. Use simple paths without spaces. The retained `plot_indiv_seq_likelihood_profile.py` source needs a separate environment with SAMtools, NumPy and Matplotlib. PyTransDecoder is a separate project.
+
 ## Installation
 
 New to TAFFISH? [Install TAFFISH](https://github.com/taffish/taffish-docs/blob/main/en/quick-start.en.md#install-taffish) and prepare a supported container backend first.
