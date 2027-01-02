@@ -2,9 +2,14 @@
 
 TransDecoder predicts coding regions in transcript sequences and can project them onto a reference genome.
 
-> If you use TAFFISH in your research, please [cite the TAFFISH paper](https://doi.org/10.1093/bioinformatics/btag825).
+TransDecoder is developed by the [TransDecoder project](https://github.com/TransDecoder/TransDecoder/wiki). [TAFFISH](https://taffish.com) maintains this package and its container images.
 
-**TAFFISH Tool** · `transdecoder` · `7.0.0-r1` · [Upstream](https://github.com/TransDecoder/TransDecoder/wiki) · [TAFFISH Hub](https://taffish.github.io/en/apps/transdecoder/7.0.0-r1/)
+> If you find TAFFISH useful in your research, please [cite our paper](https://doi.org/10.1093/bioinformatics/btag825).
+
+**TAFFISH Tool** · `transdecoder` · `7.0.0-r1`
+
+📖 **Documentation** — Find installation instructions and package help on [TAFFISH Hub](https://taffish.github.io/en/apps/transdecoder/7.0.0-r1/).\
+📦 **Container images** — Available on [Docker Hub](https://hub.docker.com/r/taffish/transdecoder) and [GHCR](https://github.com/taffish/transdecoder/pkgs/container/transdecoder).
 
 **[Installation](#installation) · [Quick Start](#quick-start) · [Usage](#usage) · [Inputs and Outputs](#inputs-and-outputs) · [Technical Details](#technical-details) · [Citation](#license-and-citation)**
 
