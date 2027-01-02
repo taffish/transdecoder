@@ -8,7 +8,7 @@ TransDecoder is developed by the [TransDecoder project](https://github.com/Trans
 
 **TAFFISH Tool** · `transdecoder` · `7.0.0-r1`
 
-📖 **Documentation** — Find installation instructions and package help on [TAFFISH Hub](https://taffish.github.io/en/apps/transdecoder/7.0.0-r1/).\
+📖 **Usage guide** — See how to install and use this version on [TAFFISH Hub](https://taffish.github.io/en/apps/transdecoder/7.0.0-r1/).\
 📦 **Container images** — Available on [Docker Hub](https://hub.docker.com/r/taffish/transdecoder) and [GHCR](https://github.com/taffish/transdecoder/pkgs/container/transdecoder).
 
 **[Installation](#installation) · [Quick Start](#quick-start) · [Usage](#usage) · [Inputs and Outputs](#inputs-and-outputs) · [Technical Details](#technical-details) · [Citation](#license-and-citation)**
